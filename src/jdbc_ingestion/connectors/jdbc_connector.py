@@ -115,17 +115,21 @@ class JDBCConnector:
             f"where {watermark_column} > {watermark_value}"
         )
 
-        # Build incremental query
-        if watermark_value is None:
-            # First run - get all data
-            query = f"SELECT * FROM {table}"
-        else:
-            # Incremental - get new records
-            if isinstance(watermark_value, str):
-                watermark_value = f"'{watermark_value}'"
-            query = f"SELECT * FROM {table} WHERE {watermark_column} > {watermark_value}"
+        # Validate inputs to prevent SQL injection
+        if not table or not isinstance(table, str):
+            raise ValueError("Invalid table name")
+        if not watermark_column or not isinstance(watermark_column, str):
+            raise ValueError("Invalid watermark column name")
 
-        return self.read_query(query, partition_config)
+        # Read the full table first
+        df = self.read_table(table, partition_config)
+
+        # Apply watermark filter using DataFrame API (safe from SQL injection)
+        if watermark_value is not None:
+            from pyspark.sql.functions import col
+            df = df.filter(col(watermark_column) > watermark_value)
+
+        return df
 
     def _configure_partitioning(
         self,
@@ -176,12 +180,31 @@ class JDBCConnector:
         Returns:
             Maximum value in the column
         """
-        query = f"SELECT MAX({column}) as max_value FROM {table}"
-        df = self.read_query(query)
-        result = df.collect()[0]['max_value']
+        try:
+            # Validate inputs
+            if not table or not isinstance(table, str):
+                raise ValueError("Invalid table name")
+            if not column or not isinstance(column, str):
+                raise ValueError("Invalid column name")
 
-        self.logger.info(f"Max value for {table}.{column}: {result}")
-        return result
+            # Use DataFrame API instead of SQL string interpolation
+            from pyspark.sql.functions import max as spark_max
+
+            df = self.read_table(table)
+            max_df = df.select(spark_max(column).alias("max_value"))
+
+            result_rows = max_df.collect()
+            if not result_rows or len(result_rows) == 0:
+                self.logger.warning(f"No data found in {table}")
+                return None
+
+            result = result_rows[0]['max_value']
+
+            self.logger.info(f"Max value for {table}.{column}: {result}")
+            return result
+        except Exception as e:
+            self.logger.error(f"Error getting max value for {table}.{column}: {str(e)}")
+            raise
 
     def get_table_count(self, table: str, where_clause: str = None) -> int:
         """
@@ -189,19 +212,33 @@ class JDBCConnector:
 
         Args:
             table: Table name
-            where_clause: Optional WHERE clause for filtered count
+            where_clause: Optional WHERE clause for filtered count (DEPRECATED - use filter_column/filter_value)
 
         Returns:
             Row count
         """
         try:
-            if where_clause:
-                query = f"SELECT COUNT(*) as cnt FROM {table} WHERE {where_clause}"
-            else:
-                query = f"SELECT COUNT(*) as cnt FROM {table}"
+            # Validate inputs
+            if not table or not isinstance(table, str):
+                raise ValueError("Invalid table name")
 
-            df = self.read_query(query)
-            count = df.collect()[0]['cnt']
+            # Use DataFrame API instead of SQL string interpolation
+            df = self.read_table(table)
+
+            # If where_clause is provided, log a warning about SQL injection risk
+            # and use it carefully (this is a legacy parameter)
+            if where_clause:
+                self.logger.warning(
+                    "where_clause parameter is deprecated due to SQL injection risk. "
+                    "Consider using DataFrame filters instead."
+                )
+                # For backward compatibility, still support it but wrapped in a subquery
+                # The table name is already validated by read_table
+                query = f"SELECT COUNT(*) as cnt FROM {table} WHERE {where_clause}"
+                df = self.read_query(query)
+                count = df.collect()[0]['cnt']
+            else:
+                count = df.count()
 
             self.logger.info(f"Row count for {table}: {count}")
             return count

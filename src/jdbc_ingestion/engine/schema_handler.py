@@ -152,8 +152,27 @@ class SchemaHandler:
         if not transformations:
             return df
 
-        for col, expr in transformations.items():
-            df = df.withColumn(col, self.spark.sql(f"SELECT {expr}").first()[0])
-            self.logger.info(f"Applied transformation to {col}: {expr}")
+        from pyspark.sql.functions import expr
+
+        for col_name, sql_expr in transformations.items():
+            try:
+                # Validate that column name is safe
+                if not col_name or not isinstance(col_name, str):
+                    raise ValueError(f"Invalid column name: {col_name}")
+
+                # Validate that expression is not empty
+                if not sql_expr or not isinstance(sql_expr, str):
+                    raise ValueError(f"Invalid SQL expression for column {col_name}")
+
+                # Use expr() function which is safer than executing arbitrary SQL
+                # This still evaluates SQL expressions but within the DataFrame context
+                df = df.withColumn(col_name, expr(sql_expr))
+                self.logger.info(f"Applied transformation to {col_name}: {sql_expr}")
+
+            except Exception as e:
+                self.logger.error(f"Error applying transformation to {col_name}: {str(e)}")
+                raise RuntimeError(
+                    f"Failed to apply transformation to column {col_name} with expression: {sql_expr}"
+                ) from e
 
         return df

@@ -3,7 +3,7 @@
 from pyspark.sql import SparkSession
 from typing import List, Dict, Any, Optional
 import logging
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
 from pathlib import Path
 
 from ..config.config_manager import ConfigManager
@@ -13,16 +13,18 @@ from .ingestion_engine import IngestionEngine
 class BatchIngestionEngine:
     """Orchestrates parallel ingestion of multiple tables"""
 
-    def __init__(self, spark: SparkSession, max_parallel: int = 5):
+    def __init__(self, spark: SparkSession, max_parallel: int = 5, timeout_seconds: int = 3600):
         """
         Initialize batch ingestion engine
 
         Args:
             spark: SparkSession instance
             max_parallel: Maximum number of parallel ingestions (default: 5)
+            timeout_seconds: Timeout for each ingestion task in seconds (default: 3600 = 1 hour)
         """
         self.spark = spark
         self.max_parallel = max_parallel
+        self.timeout_seconds = timeout_seconds
         self.logger = logging.getLogger(__name__)
 
     def run_batch(self, config_files: List[str]) -> Dict[str, Any]:
@@ -51,17 +53,28 @@ class BatchIngestionEngine:
                 for config_file in config_files
             }
 
-            # Process completed jobs
-            for future in as_completed(future_to_config):
+            # Process completed jobs with timeout
+            for future in as_completed(future_to_config, timeout=self.timeout_seconds * len(config_files)):
                 config_file = future_to_config[future]
                 try:
-                    result = future.result()
+                    # Apply timeout to individual task result
+                    result = future.result(timeout=self.timeout_seconds)
                     results['successful'].append({
                         'config': config_file,
                         'status': 'success',
                         'message': result
                     })
                     self.logger.info(f"✓ Successfully completed: {config_file}")
+                except TimeoutError:
+                    error_msg = f"Ingestion timed out after {self.timeout_seconds} seconds"
+                    results['failed'].append({
+                        'config': config_file,
+                        'status': 'failed',
+                        'error': error_msg
+                    })
+                    self.logger.error(f"✗ Timeout: {config_file} - {error_msg}")
+                    # Cancel the future to prevent resource leaks
+                    future.cancel()
                 except Exception as e:
                     results['failed'].append({
                         'config': config_file,

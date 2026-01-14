@@ -1,6 +1,7 @@
 """Audit Manager for tracking job execution lifecycle"""
 
 from pyspark.sql import SparkSession
+from pyspark.sql.functions import col, lit, current_timestamp
 from typing import Any, Optional
 from datetime import datetime
 import logging
@@ -66,7 +67,8 @@ class AuditManager:
             self.spark.sql(create_sql)
             self.logger.info(f"Audit table ensured: {self.audit_table}")
         except Exception as e:
-            self.logger.warning(f"Could not create audit table: {str(e)}")
+            self.logger.error(f"Could not create audit table: {str(e)}")
+            raise RuntimeError(f"Failed to create audit table {self.audit_table}") from e
 
     def start_job(
         self,
@@ -93,28 +95,48 @@ class AuditManager:
             job_name: Optional job name
         """
         try:
-            insert_sql = f"""
-            INSERT INTO {self.audit_table}
-            (job_id, job_name, source_system, source_table, target_table,
-             ingestion_mode, execution_user, start_time, status, config_file)
-            VALUES (
-                '{job_id}',
-                {f"'{job_name}'" if job_name else 'NULL'},
-                '{source_system}',
-                '{source_table}',
-                '{target_table}',
-                '{mode}',
-                '{user}',
-                current_timestamp(),
-                'RUNNING',
-                {f"'{config_file}'" if config_file else 'NULL'}
-            )
-            """
+            from pyspark.sql import Row
 
-            self.spark.sql(insert_sql)
+            # Create a single row DataFrame with the audit record
+            audit_record = Row(
+                job_id=job_id,
+                job_name=job_name,
+                source_system=source_system,
+                source_table=source_table,
+                target_table=target_table,
+                ingestion_mode=mode,
+                execution_user=user,
+                start_time=None,  # Will use current_timestamp in SQL
+                status='RUNNING',
+                config_file=config_file,
+                end_time=None,
+                duration_seconds=None,
+                source_row_count=None,
+                target_row_count=None,
+                rows_inserted=None,
+                rows_updated=None,
+                validation_status=None,
+                validation_errors=None,
+                error_message=None,
+                error_stacktrace=None,
+                watermark_value=None,
+                created_timestamp=None
+            )
+
+            df = self.spark.createDataFrame([audit_record])
+            df = df.withColumn("start_time", current_timestamp())
+
+            # Select only the columns we're inserting
+            df = df.select(
+                'job_id', 'job_name', 'source_system', 'source_table', 'target_table',
+                'ingestion_mode', 'execution_user', 'start_time', 'status', 'config_file'
+            )
+
+            df.write.format("delta").mode("append").saveAsTable(self.audit_table)
             self.logger.info(f"Audit log started: {job_id}")
         except Exception as e:
             self.logger.error(f"Error starting audit log: {str(e)}")
+            raise RuntimeError(f"Failed to start audit log for job {job_id}") from e
 
     def complete_job(
         self,
@@ -139,24 +161,50 @@ class AuditManager:
             watermark_value: Final watermark value (optional)
         """
         try:
-            update_sql = f"""
-            UPDATE {self.audit_table}
-            SET
-                status = 'SUCCESS',
-                end_time = current_timestamp(),
-                duration_seconds = {duration},
-                source_row_count = {source_count},
-                target_row_count = {target_count},
-                validation_status = '{validation_status}',
-                rows_inserted = {rows_inserted if rows_inserted else source_count},
-                watermark_value = {f"'{watermark_value}'" if watermark_value else 'NULL'}
-            WHERE job_id = '{job_id}'
-            """
+            # Read the audit table
+            audit_df = self.spark.table(self.audit_table)
 
-            self.spark.sql(update_sql)
+            # Update the record using Delta merge
+            from delta.tables import DeltaTable
+
+            delta_table = DeltaTable.forName(self.spark, self.audit_table)
+
+            # Create update DataFrame
+            from pyspark.sql import Row
+            update_data = Row(
+                job_id=job_id,
+                status='SUCCESS',
+                end_time=None,  # Will use current_timestamp
+                duration_seconds=duration,
+                source_row_count=source_count,
+                target_row_count=target_count,
+                validation_status=validation_status,
+                rows_inserted=rows_inserted if rows_inserted is not None else source_count,
+                watermark_value=watermark_value
+            )
+
+            update_df = self.spark.createDataFrame([update_data])
+            update_df = update_df.withColumn("end_time", current_timestamp())
+
+            # Perform the merge/update
+            delta_table.alias("target").merge(
+                update_df.alias("source"),
+                "target.job_id = source.job_id"
+            ).whenMatchedUpdate(set={
+                "status": "source.status",
+                "end_time": "source.end_time",
+                "duration_seconds": "source.duration_seconds",
+                "source_row_count": "source.source_row_count",
+                "target_row_count": "source.target_row_count",
+                "validation_status": "source.validation_status",
+                "rows_inserted": "source.rows_inserted",
+                "watermark_value": "source.watermark_value"
+            }).execute()
+
             self.logger.info(f"Audit log completed: {job_id}")
         except Exception as e:
             self.logger.error(f"Error completing audit log: {str(e)}")
+            raise RuntimeError(f"Failed to complete audit log for job {job_id}") from e
 
     def fail_job(
         self,
@@ -179,29 +227,46 @@ class AuditManager:
             target_count: Rows loaded before failure
         """
         try:
-            # Escape single quotes in error messages
-            error_message = error_message.replace("'", "''")
-            if error_stacktrace:
-                error_stacktrace = error_stacktrace.replace("'", "''")
+            from delta.tables import DeltaTable
+            from pyspark.sql import Row
 
-            update_sql = f"""
-            UPDATE {self.audit_table}
-            SET
-                status = 'FAILED',
-                end_time = current_timestamp(),
-                duration_seconds = {duration},
-                source_row_count = {source_count},
-                target_row_count = {target_count},
-                validation_status = 'FAILED',
-                error_message = '{error_message}',
-                error_stacktrace = {f"'{error_stacktrace}'" if error_stacktrace else 'NULL'}
-            WHERE job_id = '{job_id}'
-            """
+            delta_table = DeltaTable.forName(self.spark, self.audit_table)
 
-            self.spark.sql(update_sql)
+            # Create update DataFrame - no need to escape quotes with DataFrame API
+            update_data = Row(
+                job_id=job_id,
+                status='FAILED',
+                end_time=None,  # Will use current_timestamp
+                duration_seconds=duration,
+                source_row_count=source_count,
+                target_row_count=target_count,
+                validation_status='FAILED',
+                error_message=error_message,  # Safe - no SQL injection
+                error_stacktrace=error_stacktrace
+            )
+
+            update_df = self.spark.createDataFrame([update_data])
+            update_df = update_df.withColumn("end_time", current_timestamp())
+
+            # Perform the merge/update
+            delta_table.alias("target").merge(
+                update_df.alias("source"),
+                "target.job_id = source.job_id"
+            ).whenMatchedUpdate(set={
+                "status": "source.status",
+                "end_time": "source.end_time",
+                "duration_seconds": "source.duration_seconds",
+                "source_row_count": "source.source_row_count",
+                "target_row_count": "source.target_row_count",
+                "validation_status": "source.validation_status",
+                "error_message": "source.error_message",
+                "error_stacktrace": "source.error_stacktrace"
+            }).execute()
+
             self.logger.info(f"Audit log failed: {job_id}")
         except Exception as e:
             self.logger.error(f"Error logging failure: {str(e)}")
+            raise RuntimeError(f"Failed to log failure for job {job_id}") from e
 
     def get_job_history(self, source_table: str = None, limit: int = 10):
         """
@@ -215,15 +280,15 @@ class AuditManager:
             DataFrame with job history
         """
         try:
-            query = f"""
-            SELECT * FROM {self.audit_table}
-            """
+            # Use DataFrame API instead of SQL string interpolation
+            df = self.spark.table(self.audit_table)
+
             if source_table:
-                query += f" WHERE source_table = '{source_table}'"
+                df = df.filter(col("source_table") == lit(source_table))
 
-            query += f" ORDER BY start_time DESC LIMIT {limit}"
+            df = df.orderBy(col("start_time").desc()).limit(limit)
 
-            return self.spark.sql(query)
+            return df
         except Exception as e:
             self.logger.error(f"Error querying job history: {str(e)}")
-            return None
+            raise RuntimeError(f"Failed to query job history from {self.audit_table}") from e

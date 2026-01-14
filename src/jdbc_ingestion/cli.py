@@ -141,26 +141,29 @@ def query_audit_history(catalog: str, schema: str, source_table: str = None, lim
     logger = logging.getLogger(__name__)
 
     try:
+        from pyspark.sql.functions import col, lit
+
         spark = create_spark_session("JDBC-Audit-Query")
         audit_table = f"{catalog}.{schema}._job_audit"
 
-        query = f"""
-        SELECT job_id, source_table, target_table, status,
-               start_time, duration_seconds, source_row_count,
-               target_row_count, validation_status, error_message
-        FROM {audit_table}
-        """
+        logger.info(f"Querying audit history from {audit_table}")
+
+        # Use DataFrame API instead of SQL string interpolation
+        df = spark.table(audit_table).select(
+            'job_id', 'source_table', 'target_table', 'status',
+            'start_time', 'duration_seconds', 'source_row_count',
+            'target_row_count', 'validation_status', 'error_message'
+        )
 
         if source_table:
-            query += f" WHERE source_table = '{source_table}'"
+            df = df.filter(col("source_table") == lit(source_table))
 
-        query += f" ORDER BY start_time DESC LIMIT {limit}"
+        df = df.orderBy(col("start_time").desc()).limit(limit)
 
-        logger.info(f"Querying audit history from {audit_table}")
-        spark.sql(query).show(limit, truncate=False)
+        df.show(limit, truncate=False)
         return 0
     except Exception as e:
-        logger.error(f"Failed to query audit history: {str(e)}")
+        logger.error(f"Failed to query audit history: {str(e)}", exc_info=True)
         return 1
 
 

@@ -114,7 +114,8 @@ class ValidationEngine:
         self,
         source_count: int,
         target_count: int,
-        tolerance: int = 0
+        tolerance: int = 0,
+        tolerance_percent: float = None
     ):
         """
         Validate row count reconciliation (post-load)
@@ -122,7 +123,8 @@ class ValidationEngine:
         Args:
             source_count: Number of rows extracted from source
             target_count: Number of rows in target after load
-            tolerance: Allowed difference (default: 0 for exact match)
+            tolerance: Allowed absolute difference (default: 0 for exact match)
+            tolerance_percent: Allowed percentage difference (overrides absolute tolerance if provided)
 
         Raises:
             ValidationError: If counts don't match within tolerance
@@ -133,15 +135,31 @@ class ValidationEngine:
 
         difference = abs(source_count - target_count)
 
-        if difference > tolerance:
+        # Use tolerance_percent from config if not provided as parameter
+        if tolerance_percent is None:
+            tolerance_percent = self.config.get('row_count', {}).get('tolerance_percent')
+
+        # Calculate effective tolerance
+        if tolerance_percent is not None:
+            # Use percentage-based tolerance
+            calculated_tolerance = int((tolerance_percent / 100.0) * source_count)
+            effective_tolerance = max(tolerance, calculated_tolerance)
+            tolerance_msg = f"{tolerance_percent}% of {source_count} = {calculated_tolerance} rows (absolute minimum: {tolerance})"
+        else:
+            # Use absolute tolerance
+            effective_tolerance = tolerance
+            tolerance_msg = f"{tolerance} rows (absolute)"
+
+        if difference > effective_tolerance:
             self._fail_fast(
                 'ROW_COUNT_MISMATCH',
                 f"Source: {source_count}, Target: {target_count}, Difference: {difference}",
-                f"Allowed tolerance: {tolerance}"
+                f"Allowed tolerance: {tolerance_msg}"
             )
 
         self.logger.info(
-            f"Row count validation PASSED - Source: {source_count}, Target: {target_count}"
+            f"Row count validation PASSED - Source: {source_count}, Target: {target_count}, "
+            f"Difference: {difference}, Allowed: {tolerance_msg}"
         )
 
     def _fail_fast(self, validation_name: str, actual: str, expected: str):
