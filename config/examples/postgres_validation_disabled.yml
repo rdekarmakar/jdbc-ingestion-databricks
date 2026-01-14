@@ -1,0 +1,28 @@
+# PostgreSQL ingestion with validation disabled
+
+source:
+  name: postgres_staging
+  type: postgresql
+  connection:
+    host: ${POSTGRES_HOST}
+    port: 5432
+    database: ${POSTGRES_DATABASE}
+    username: ${POSTGRES_USER}
+    password: ${POSTGRES_PASSWORD}
+
+target:
+  catalog: main
+  schema: bronze
+  table: orders
+  schema_evolution: merge
+
+ingestion:
+  mode: incremental
+  source_table: orders
+  watermark_column: updated_at
+
+# Disable all validation (audit still runs)
+validation:
+  enabled: false
+
+env_file: .env

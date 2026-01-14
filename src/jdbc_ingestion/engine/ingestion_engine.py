@@ -3,11 +3,17 @@
 from pyspark.sql import SparkSession, DataFrame
 from typing import Dict, Any, Optional
 import logging
+import uuid
+import os
+import traceback
+from datetime import datetime
 
 from ..config.config_manager import ConfigManager
 from ..connectors.jdbc_connector import JDBCConnector
 from .schema_handler import SchemaHandler
 from .watermark_manager import WatermarkManager
+from ..audit.audit_manager import AuditManager
+from ..validation.validator import ValidationEngine
 
 
 class IngestionEngine:
@@ -40,18 +46,61 @@ class IngestionEngine:
             target_config['schema']
         )
 
+        # Initialize audit and validation components
+        self.validation_config = self.config.get_validation_config()
+
+        self.audit_manager = AuditManager(
+            spark,
+            target_config['catalog'],
+            target_config['schema']
+        )
+
+        self.validator = ValidationEngine(spark, self.validation_config)
+
     def run(self):
-        """Execute the ingestion process"""
+        """Execute the ingestion process with audit tracking"""
+        # Generate job metadata
+        job_id = str(uuid.uuid4())
+        ingestion_config = self.config.get_ingestion_config()
+        source_config = self.config.get_source_config()
+        target_config = self.config.get_target_config()
+
+        source_system = source_config.get('name', source_config['type'])
+        source_table = ingestion_config.get('source_table', 'custom_query')
+        target_table = f"{target_config['catalog']}.{target_config['schema']}.{target_config['table']}"
+        mode = ingestion_config['mode']
+        user = os.environ.get('USER', os.environ.get('USERNAME', 'databricks'))
+
+        # Start audit
+        self.audit_manager.start_job(
+            job_id=job_id,
+            source_system=source_system,
+            source_table=source_table,
+            target_table=target_table,
+            mode=mode,
+            user=user,
+            config_file=str(self.config.config_path)
+        )
+
+        start_time = datetime.now()
+        source_row_count = 0
+        target_row_count = 0
+
         try:
-            self.logger.info("Starting ingestion process")
+            self.logger.info(f"Starting ingestion [Job ID: {job_id}]")
 
             # Test connection
             if not self.connector.test_connection():
                 raise ConnectionError("Failed to connect to source database")
 
-            # Get ingestion configuration
-            ingestion_config = self.config.get_ingestion_config()
-            mode = ingestion_config['mode']
+            # PRE-VALIDATION: Schema check
+            if self.validation_config.get('schema', {}).get('enabled', False):
+                self.logger.info("Performing schema validation...")
+                self.validator.validate_schema_pre_extraction(
+                    source_table=source_table,
+                    target_table=target_table,
+                    connector=self.connector
+                )
 
             # Extract data based on mode
             if mode == 'full':
@@ -61,16 +110,63 @@ class IngestionEngine:
             else:
                 raise ValueError(f"Unsupported ingestion mode: {mode}")
 
+            # Check for empty result
             if df is None or df.count() == 0:
                 self.logger.info("No data to ingest")
+                self.audit_manager.complete_job(
+                    job_id=job_id,
+                    source_count=0,
+                    target_count=0,
+                    duration=(datetime.now() - start_time).total_seconds(),
+                    validation_status='SKIPPED'
+                )
                 return
+
+            # Capture source count
+            source_row_count = df.count()
+            self.logger.info(f"Source rows: {source_row_count}")
 
             # Load data to Databricks
             self._load_to_databricks(df)
 
-            self.logger.info("Ingestion process completed successfully")
+            # POST-VALIDATION: Row count reconciliation
+            if self.validation_config.get('row_count', {}).get('enabled', True):
+                self.logger.info("Performing row count validation...")
+                target_row_count = self._get_target_row_count(target_table, mode)
+
+                self.validator.validate_row_count(
+                    source_count=source_row_count,
+                    target_count=target_row_count,
+                    tolerance=self.validation_config.get('row_count', {}).get('tolerance', 0)
+                )
+
+                self.logger.info(f"Target rows: {target_row_count}")
+                self.logger.info("Validation PASSED")
+
+            # Complete audit
+            duration = (datetime.now() - start_time).total_seconds()
+            self.audit_manager.complete_job(
+                job_id=job_id,
+                source_count=source_row_count,
+                target_count=target_row_count,
+                duration=duration,
+                validation_status='PASSED'
+            )
+
+            self.logger.info(f"Ingestion completed successfully [Duration: {duration:.2f}s]")
 
         except Exception as e:
+            # Fail audit
+            duration = (datetime.now() - start_time).total_seconds()
+            self.audit_manager.fail_job(
+                job_id=job_id,
+                error_message=str(e),
+                error_stacktrace=traceback.format_exc(),
+                duration=duration,
+                source_count=source_row_count,
+                target_count=target_row_count
+            )
+
             self.logger.error(f"Ingestion failed: {str(e)}")
             raise
 
@@ -228,3 +324,23 @@ class IngestionEngine:
 
         except Exception as e:
             self.logger.warning(f"Failed to optimize table: {str(e)}")
+
+    def _get_target_row_count(self, target_table: str, mode: str) -> int:
+        """
+        Get row count from target table for reconciliation
+
+        Args:
+            target_table: Fully qualified target table name
+            mode: Ingestion mode ('full' or 'incremental') - reserved for future use
+
+        Returns:
+            Row count in target table
+        """
+        try:
+            # For both full and incremental, count total rows in target
+            # Future enhancement: for incremental, could track only new rows
+            count_df = self.spark.sql(f"SELECT COUNT(*) as cnt FROM {target_table}")
+            return count_df.collect()[0]['cnt']
+        except Exception as e:
+            self.logger.warning(f"Could not get target count: {str(e)}")
+            return 0

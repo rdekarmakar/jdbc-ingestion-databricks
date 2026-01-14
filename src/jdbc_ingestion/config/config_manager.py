@@ -167,6 +167,52 @@ class ConfigManager:
         target = self.config['target']
         return target.get('schema_evolution', 'strict')
 
+    def get_validation_config(self) -> Dict[str, Any]:
+        """
+        Get validation configuration with sensible defaults
+
+        Returns:
+            Validation configuration dictionary
+        """
+        default_validation = {
+            'enabled': True,
+            'fail_on_error': True,
+            'schema': {
+                'enabled': True,
+                'check_columns': True,
+                'check_datatypes': True,
+                'required_columns': []
+            },
+            'row_count': {
+                'enabled': True,
+                'tolerance': 0,
+                'tolerance_percent': 0.0
+            }
+        }
+
+        # Get user validation config
+        user_validation = self.config.get('validation', {})
+
+        # If validation disabled globally, return disabled config
+        if user_validation.get('enabled') is False:
+            return {'enabled': False}
+
+        # Merge with defaults
+        merged = default_validation.copy()
+
+        # Merge schema validation settings
+        if 'schema' in user_validation:
+            merged['schema'].update(user_validation['schema'])
+
+        # Merge row count validation settings
+        if 'row_count' in user_validation:
+            merged['row_count'].update(user_validation['row_count'])
+
+        # Override fail_on_error if specified
+        merged['fail_on_error'] = user_validation.get('fail_on_error', True)
+
+        return merged
+
     def _resolve_credential(self, credential_config: Any) -> str:
         """
         Resolve credential from various sources

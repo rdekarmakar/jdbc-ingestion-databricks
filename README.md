@@ -9,6 +9,9 @@ A production-ready Python framework for ingesting data from JDBC sources (MySQL,
   - Full load (complete table refresh)
   - Incremental load (watermark-based updates)
 - **Batch Ingestion**: Ingest multiple tables in parallel with configurable concurrency
+- **Audit & Compliance**: Comprehensive job execution tracking with Delta Lake audit tables
+- **Data Validation**: Schema validation and row count reconciliation with fail-fast mode
+- **Balance Control**: Automated row count matching between source and target
 - **Partition Management**: Parallel data reading with configurable partitioning
 - **Schema Evolution**: Handle schema changes automatically (strict, merge, or overwrite modes)
 - **Watermark Tracking**: Automatic tracking of incremental load progress
@@ -261,6 +264,213 @@ ingestion:
     upper_bound: 10000000
 ```
 
+## Audit & Validation
+
+The framework includes comprehensive audit tracking and data validation capabilities to ensure data quality and compliance.
+
+### Audit Logging
+
+Every ingestion job is automatically tracked in a Delta table `{catalog}.{schema}._job_audit` with the following information:
+
+- **Job Metadata**: Job ID, source/target tables, execution user, configuration file
+- **Lifecycle Tracking**: Start/end times, duration, status (RUNNING/SUCCESS/FAILED)
+- **Row Metrics**: Source row count, target row count, rows inserted
+- **Validation Results**: Validation status, error details
+- **Error Tracking**: Error messages and stack traces for failures
+
+**Query Audit History**:
+```bash
+# View recent job executions
+jdbc-ingest audit-history --catalog main --schema bronze --limit 20
+
+# Filter by source table
+jdbc-ingest audit-history --catalog main --schema bronze --source-table customers
+
+# Show summary statistics
+jdbc-ingest audit-summary --catalog main --schema bronze
+```
+
+**Audit Table Schema**:
+```sql
+SELECT * FROM main.bronze._job_audit
+ORDER BY start_time DESC LIMIT 10;
+```
+
+### Data Validation
+
+The framework supports pre and post-load validation with fail-fast behavior:
+
+#### Schema Validation (Pre-Load)
+
+Validates schema compatibility before extracting data:
+- Checks required columns exist in source
+- Validates data type compatibility
+- Compares source and target schemas
+
+#### Row Count Reconciliation (Post-Load)
+
+Ensures data integrity after loading:
+- Compares source extraction count vs target load count
+- Supports exact match or tolerance-based validation
+- Fails fast on mismatches (configurable)
+
+### Validation Configuration
+
+Add a `validation` section to your YAML configuration:
+
+```yaml
+validation:
+  enabled: true
+  fail_on_error: true  # Fail-fast mode (recommended)
+
+  schema:
+    enabled: true
+    check_columns: true
+    check_datatypes: true
+    required_columns:  # Optional: explicit column list
+      - customer_id
+      - email
+      - created_at
+
+  row_count:
+    enabled: true
+    tolerance: 0  # Exact match (0 = no tolerance)
+    tolerance_percent: 0.0  # Alternative: percentage-based
+```
+
+**Validation Modes**:
+
+1. **Enabled with Fail-Fast** (Recommended for Production):
+   ```yaml
+   validation:
+     enabled: true
+     fail_on_error: true
+   ```
+   - Stops ingestion on first validation failure
+   - Ensures data quality
+   - Audit log records validation failure
+
+2. **Disabled** (Skip Validation):
+   ```yaml
+   validation:
+     enabled: false
+   ```
+   - Validation checks skipped
+   - Audit logging still active
+   - Use for trusted sources or testing
+
+3. **Tolerance-Based** (Allow Small Mismatches):
+   ```yaml
+   validation:
+     row_count:
+       tolerance: 10  # Allow up to 10 row difference
+   ```
+   - Useful for eventually consistent sources
+   - Still fails if exceeds tolerance
+
+### Validation Examples
+
+**Example 1: MySQL with Full Validation**
+
+See [config/examples/mysql_with_validation.yml](config/examples/mysql_with_validation.yml):
+
+```yaml
+source:
+  type: mysql
+  connection:
+    host: ${MYSQL_HOST}
+    database: production
+    username: ${MYSQL_USER}
+    password: ${MYSQL_PASSWORD}
+
+target:
+  catalog: main
+  schema: bronze
+  table: customers
+
+ingestion:
+  mode: full
+  source_table: customers
+
+validation:
+  enabled: true
+  fail_on_error: true
+  schema:
+    required_columns:
+      - customer_id
+      - email
+  row_count:
+    tolerance: 0
+```
+
+**Example 2: SQL Server with Tolerance**
+
+See [config/examples/sqlserver_validation_with_tolerance.yml](config/examples/sqlserver_validation_with_tolerance.yml):
+
+```yaml
+validation:
+  enabled: true
+  schema:
+    check_datatypes: false  # Skip type validation
+  row_count:
+    tolerance: 10  # Allow up to 10 row difference
+```
+
+**Example 3: Validation Disabled**
+
+See [config/examples/postgres_validation_disabled.yml](config/examples/postgres_validation_disabled.yml):
+
+```yaml
+validation:
+  enabled: false  # No validation, audit only
+```
+
+### Validation Workflow
+
+```
+1. Job Start → Audit log created (status: RUNNING)
+   ↓
+2. Schema Validation (if enabled)
+   ↓ (fail-fast if validation fails)
+3. Data Extraction → Source row count captured
+   ↓
+4. Data Load to Databricks
+   ↓
+5. Row Count Reconciliation → Compare source vs target
+   ↓ (fail-fast if counts don't match)
+6. Job Complete → Audit log updated (status: SUCCESS/FAILED)
+```
+
+### Monitoring & Troubleshooting
+
+**Check Validation Failures**:
+```sql
+SELECT job_id, source_table, error_message, validation_status
+FROM main.bronze._job_audit
+WHERE validation_status = 'FAILED'
+ORDER BY start_time DESC;
+```
+
+**Analyze Row Count Mismatches**:
+```sql
+SELECT job_id, source_table,
+       source_row_count, target_row_count,
+       (target_row_count - source_row_count) as difference
+FROM main.bronze._job_audit
+WHERE validation_status = 'FAILED'
+  AND error_message LIKE '%ROW_COUNT_MISMATCH%';
+```
+
+**Job Success Rate**:
+```sql
+SELECT
+  status,
+  COUNT(*) as job_count,
+  ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER(), 2) as percentage
+FROM main.bronze._job_audit
+GROUP BY status;
+```
+
 ## Architecture
 
 ### Components
@@ -290,6 +500,21 @@ ingestion:
    - Tracks incremental load progress
    - Stores watermark values in Delta table
    - Enables resumable incremental loads
+
+6. **AuditManager** ([src/jdbc_ingestion/audit/audit_manager.py](src/jdbc_ingestion/audit/audit_manager.py))
+   - Tracks job execution lifecycle
+   - Stores audit logs in Delta table
+   - Provides job history and metrics
+
+7. **ValidationEngine** ([src/jdbc_ingestion/validation/validator.py](src/jdbc_ingestion/validation/validator.py))
+   - Executes pre/post load validation rules
+   - Schema and row count validation
+   - Fail-fast error handling
+
+8. **BatchIngestionEngine** ([src/jdbc_ingestion/engine/batch_ingestion.py](src/jdbc_ingestion/engine/batch_ingestion.py))
+   - Orchestrates parallel table ingestion
+   - Configurable concurrency
+   - Individual job audit tracking
 
 ### Data Flow
 
@@ -585,17 +810,32 @@ print(f"Failed: {len(results['failed'])}")
 
 1. **Use Databricks Secret Scopes**: For production deployments, always use Databricks secret scopes instead of environment variables for sensitive credentials
 2. **Separate Environments**: Use different secret scopes for dev/staging/production (`jdbc-credentials-dev`, `jdbc-credentials-prod`)
-3. **Enable Partitioning**: For large tables, configure partitioning for parallel reads
-4. **Choose Appropriate Watermark**: Use indexed timestamp/numeric columns for incremental loads
-5. **Optimize Tables**: Enable `optimize: true` for better query performance
-6. **Monitor Watermarks**: Check `_watermarks` table for tracking incremental progress
-7. **Test Configuration**: Use `validate` command before running ingestion
-8. **Rotate Credentials**: Regularly update secrets in Databricks secret scopes for security
-9. **Batch Ingestion**: Use batch ingestion for multiple tables to improve efficiency
+3. **Enable Validation in Production**: Always enable validation with fail-fast mode for production workloads
+   - Use `validation.enabled: true` and `validation.fail_on_error: true`
+   - Configure required columns for schema validation
+   - Set appropriate row count tolerance (0 for exact match)
+4. **Monitor Audit Logs**: Regularly query `_job_audit` table for job health and data quality metrics
+   - Set up alerts for validation failures
+   - Track job duration trends to detect performance degradation
+   - Review error patterns for systematic issues
+5. **Enable Partitioning**: For large tables, configure partitioning for parallel reads
+6. **Choose Appropriate Watermark**: Use indexed timestamp/numeric columns for incremental loads
+7. **Optimize Tables**: Enable `optimize: true` for better query performance
+8. **Monitor Watermarks**: Check `_watermarks` table for tracking incremental progress
+9. **Test Configuration**: Use `validate` command before running ingestion
+10. **Rotate Credentials**: Regularly update secrets in Databricks secret scopes for security
+11. **Batch Ingestion**: Use batch ingestion for multiple tables to improve efficiency
    - Start with `max_parallel: 5` and adjust based on cluster resources
    - Group tables by size/complexity in manifest files
    - Monitor source database load to avoid overwhelming it
-10. **Organize Configurations**: Keep individual table configs in separate files for reusability and maintainability
+12. **Organize Configurations**: Keep individual table configs in separate files for reusability and maintainability
+13. **Audit Table Maintenance**: Set retention policies for `_job_audit` table
+   - Run `VACUUM` periodically to clean up old audit records
+   - Consider partitioning audit table by date for better query performance
+14. **Validation Strategy**: Start strict, relax as needed
+   - Begin with `tolerance: 0` (exact match)
+   - Increase tolerance only if justified by source system behavior
+   - Document tolerance decisions in configuration comments
 
 ## Troubleshooting
 

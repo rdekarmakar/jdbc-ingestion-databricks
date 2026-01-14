@@ -1,0 +1,55 @@
+# MySQL ingestion with full audit and validation enabled
+
+source:
+  name: mysql_prod
+  type: mysql
+  connection:
+    host: ${MYSQL_HOST}
+    port: 3306
+    database: ${MYSQL_DATABASE}
+    username: ${MYSQL_USER}
+    password: ${MYSQL_PASSWORD}
+    properties:
+      useSSL: "true"
+      serverTimezone: "UTC"
+
+target:
+  catalog: main
+  schema: bronze
+  table: customers
+  write_mode: overwrite
+  schema_evolution: merge
+  partition_by:
+    - country
+  optimize: true
+
+ingestion:
+  mode: full
+  source_table: customers
+  partitioning:
+    column: customer_id
+    num_partitions: 10
+    lower_bound: 1
+    upper_bound: 1000000
+
+# Validation configuration (NEW)
+validation:
+  enabled: true
+  fail_on_error: true  # Fail-fast mode
+
+  schema:
+    enabled: true
+    check_columns: true
+    check_datatypes: true
+    required_columns:
+      - customer_id
+      - customer_name
+      - email
+      - created_at
+
+  row_count:
+    enabled: true
+    tolerance: 0  # Exact match required
+    tolerance_percent: 0.0
+
+env_file: .env

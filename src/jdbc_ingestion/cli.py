@@ -127,6 +127,74 @@ def validate_config(config_path: str):
         return 1
 
 
+def query_audit_history(catalog: str, schema: str, source_table: str = None, limit: int = 10):
+    """
+    Query job audit history
+
+    Args:
+        catalog: Databricks catalog
+        schema: Databricks schema
+        source_table: Optional filter by source table
+        limit: Number of records to return
+    """
+    setup_logging("INFO")
+    logger = logging.getLogger(__name__)
+
+    try:
+        spark = create_spark_session("JDBC-Audit-Query")
+        audit_table = f"{catalog}.{schema}._job_audit"
+
+        query = f"""
+        SELECT job_id, source_table, target_table, status,
+               start_time, duration_seconds, source_row_count,
+               target_row_count, validation_status, error_message
+        FROM {audit_table}
+        """
+
+        if source_table:
+            query += f" WHERE source_table = '{source_table}'"
+
+        query += f" ORDER BY start_time DESC LIMIT {limit}"
+
+        logger.info(f"Querying audit history from {audit_table}")
+        spark.sql(query).show(limit, truncate=False)
+        return 0
+    except Exception as e:
+        logger.error(f"Failed to query audit history: {str(e)}")
+        return 1
+
+
+def audit_summary(catalog: str, schema: str):
+    """
+    Show audit summary statistics
+
+    Args:
+        catalog: Databricks catalog
+        schema: Databricks schema
+    """
+    setup_logging("INFO")
+    logger = logging.getLogger(__name__)
+
+    try:
+        spark = create_spark_session("JDBC-Audit-Summary")
+        audit_table = f"{catalog}.{schema}._job_audit"
+
+        query = f"""
+        SELECT status, COUNT(*) as job_count,
+               AVG(duration_seconds) as avg_duration,
+               SUM(source_row_count) as total_rows
+        FROM {audit_table}
+        GROUP BY status
+        """
+
+        logger.info("Job Execution Summary:")
+        spark.sql(query).show()
+        return 0
+    except Exception as e:
+        logger.error(f"Failed to generate audit summary: {str(e)}")
+        return 1
+
+
 def main():
     """Main CLI entry point"""
     parser = argparse.ArgumentParser(
@@ -145,6 +213,12 @@ Examples:
 
   # Validate configuration
   jdbc-ingest validate -c config/mysql_ingestion.yml
+
+  # Query audit history
+  jdbc-ingest audit-history --catalog main --schema bronze --limit 20
+
+  # Show audit summary
+  jdbc-ingest audit-summary --catalog main --schema bronze
         """
     )
 
@@ -192,6 +266,42 @@ Examples:
         help='Path to configuration file'
     )
 
+    # Audit history command
+    audit_parser = subparsers.add_parser('audit-history', help='Query job audit history')
+    audit_parser.add_argument(
+        '--catalog',
+        required=True,
+        help='Databricks catalog'
+    )
+    audit_parser.add_argument(
+        '--schema',
+        required=True,
+        help='Databricks schema'
+    )
+    audit_parser.add_argument(
+        '--source-table',
+        help='Filter by source table'
+    )
+    audit_parser.add_argument(
+        '--limit',
+        type=int,
+        default=10,
+        help='Number of records to return (default: 10)'
+    )
+
+    # Audit summary command
+    summary_parser = subparsers.add_parser('audit-summary', help='Show audit summary statistics')
+    summary_parser.add_argument(
+        '--catalog',
+        required=True,
+        help='Databricks catalog'
+    )
+    summary_parser.add_argument(
+        '--schema',
+        required=True,
+        help='Databricks schema'
+    )
+
     args = parser.parse_args()
 
     if not args.command:
@@ -204,6 +314,10 @@ Examples:
         return run_batch_ingestion(args.manifest, args.log_level, args.max_parallel)
     elif args.command == 'validate':
         return validate_config(args.config)
+    elif args.command == 'audit-history':
+        return query_audit_history(args.catalog, args.schema, args.source_table, args.limit)
+    elif args.command == 'audit-summary':
+        return audit_summary(args.catalog, args.schema)
 
     return 0
 

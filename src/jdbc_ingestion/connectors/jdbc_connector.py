@@ -183,6 +183,62 @@ class JDBCConnector:
         self.logger.info(f"Max value for {table}.{column}: {result}")
         return result
 
+    def get_table_count(self, table: str, where_clause: str = None) -> int:
+        """
+        Get row count from source table
+
+        Args:
+            table: Table name
+            where_clause: Optional WHERE clause for filtered count
+
+        Returns:
+            Row count
+        """
+        try:
+            if where_clause:
+                query = f"SELECT COUNT(*) as cnt FROM {table} WHERE {where_clause}"
+            else:
+                query = f"SELECT COUNT(*) as cnt FROM {table}"
+
+            df = self.read_query(query)
+            count = df.collect()[0]['cnt']
+
+            self.logger.info(f"Row count for {table}: {count}")
+            return count
+        except Exception as e:
+            self.logger.error(f"Error getting row count: {str(e)}")
+            raise
+
+    def get_table_schema(self, table: str):
+        """
+        Get schema of source table for validation
+
+        Args:
+            table: Table name
+
+        Returns:
+            StructType schema
+        """
+        try:
+            # Read only 1 row to get schema efficiently
+            subquery = f"(SELECT * FROM {table} LIMIT 1) as schema_query"
+
+            df = self.spark.read.format("jdbc") \
+                .option("url", self.jdbc_url) \
+                .option("dbtable", subquery)
+
+            # Add connection properties
+            for key, value in self.properties.items():
+                df = df.option(key, value)
+
+            df = df.load()
+
+            self.logger.info(f"Retrieved schema for {table}")
+            return df.schema
+        except Exception as e:
+            self.logger.error(f"Error getting table schema: {str(e)}")
+            raise
+
     def test_connection(self) -> bool:
         """
         Test JDBC connection
