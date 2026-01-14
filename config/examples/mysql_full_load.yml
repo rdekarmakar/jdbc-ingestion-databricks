@@ -1,0 +1,52 @@
+# Example configuration for full load from MySQL to Databricks
+
+# Source database configuration
+source:
+  name: mysql_prod  # Identifier for this source system
+  type: mysql
+  connection:
+    host: ${MYSQL_HOST}  # Use environment variables for sensitive data
+    port: 3306
+    database: ${MYSQL_DATABASE}
+    username: ${MYSQL_USER}
+    password: ${MYSQL_PASSWORD}
+    # Alternative: provide JDBC URL directly
+    # jdbc_url: jdbc:mysql://${MYSQL_HOST}:3306/${MYSQL_DATABASE}
+    properties:
+      # Additional JDBC properties
+      useSSL: "true"
+      serverTimezone: "UTC"
+
+# Target Databricks configuration
+target:
+  catalog: main
+  schema: bronze
+  table: customers
+  write_mode: overwrite  # overwrite or append for full loads
+  schema_evolution: strict  # strict, merge, or overwrite
+  partition_by:  # Optional: partition the target table
+    - country
+    - date
+  optimize: true  # Run OPTIMIZE after loading
+  vacuum_hours: 168  # Optional: VACUUM table (retain 7 days)
+  column_mapping:  # Optional: rename columns
+    customer_id: id
+    customer_name: name
+
+# Ingestion configuration
+ingestion:
+  mode: full  # full or incremental
+  source_table: customers  # Source table name
+  # Alternative: use custom query
+  # query: |
+  #   SELECT customer_id, customer_name, email, country, created_at
+  #   FROM customers
+  #   WHERE active = 1
+  partitioning:  # Optional: parallel reading configuration
+    column: customer_id  # Numeric column for partitioning
+    num_partitions: 10
+    lower_bound: 1
+    upper_bound: 1000000
+
+# Optional: environment file for sensitive values
+env_file: .env

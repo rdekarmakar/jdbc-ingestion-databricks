@@ -1,0 +1,32 @@
+# Example configuration for incremental load from PostgreSQL to Databricks
+
+source:
+  name: postgres_prod
+  type: postgresql
+  connection:
+    host: ${POSTGRES_HOST}
+    port: 5432
+    database: ${POSTGRES_DATABASE}
+    username: ${POSTGRES_USER}
+    password: ${POSTGRES_PASSWORD}
+
+target:
+  catalog: main
+  schema: bronze
+  table: orders
+  schema_evolution: merge  # Allow schema evolution (new columns)
+  partition_by:
+    - order_date
+  optimize: true
+
+ingestion:
+  mode: incremental
+  source_table: orders
+  watermark_column: updated_at  # Column used to track incremental changes
+  partitioning:
+    column: order_id
+    num_partitions: 20
+    lower_bound: 1
+    upper_bound: 10000000
+
+env_file: .env

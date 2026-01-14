@@ -1,0 +1,40 @@
+# Example configuration with custom SQL query from SQL Server
+
+source:
+  name: sqlserver_prod
+  type: sqlserver
+  connection:
+    host: ${SQLSERVER_HOST}
+    port: 1433
+    database: ${SQLSERVER_DATABASE}
+    username: ${SQLSERVER_USER}
+    password: ${SQLSERVER_PASSWORD}
+    properties:
+      encrypt: "true"
+      trustServerCertificate: "false"
+
+target:
+  catalog: main
+  schema: silver
+  table: sales_summary
+  write_mode: overwrite
+  schema_evolution: strict
+
+ingestion:
+  mode: full
+  query: |
+    SELECT
+      s.sale_id,
+      s.sale_date,
+      s.product_id,
+      p.product_name,
+      s.quantity,
+      s.amount,
+      c.customer_name,
+      c.region
+    FROM sales s
+    JOIN products p ON s.product_id = p.product_id
+    JOIN customers c ON s.customer_id = c.customer_id
+    WHERE s.sale_date >= DATEADD(day, -30, GETDATE())
+
+env_file: .env
