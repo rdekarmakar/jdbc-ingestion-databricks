@@ -8,12 +8,13 @@ A production-ready Python framework for ingesting data from JDBC sources (MySQL,
 - **Flexible Loading Modes**:
   - Full load (complete table refresh)
   - Incremental load (watermark-based updates)
+- **Batch Ingestion**: Ingest multiple tables in parallel with configurable concurrency
 - **Partition Management**: Parallel data reading with configurable partitioning
 - **Schema Evolution**: Handle schema changes automatically (strict, merge, or overwrite modes)
 - **Watermark Tracking**: Automatic tracking of incremental load progress
+- **Databricks Secret Scopes**: Native support for secure credential management
 - **YAML Configuration**: Simple, readable configuration files
-- **Environment Variable Support**: Secure credential management
-- **CLI Interface**: Easy-to-use command-line interface
+- **CLI Interface**: Easy-to-use command-line interface for single and batch operations
 
 ## Installation
 
@@ -90,15 +91,30 @@ ingestion:
 
 ### 3. Run Ingestion
 
+**Single Table Ingestion:**
+
 ```bash
 # Validate configuration
 jdbc-ingest validate -c config/my_config.yml
 
-# Run ingestion
+# Run ingestion for a single table
 jdbc-ingest run -c config/my_config.yml
 
 # Run with debug logging
 jdbc-ingest run -c config/my_config.yml --log-level DEBUG
+```
+
+**Batch Ingestion (Multiple Tables in Parallel):**
+
+```bash
+# Run batch ingestion with manifest file
+jdbc-ingest batch -m config/batch_manifest.yml
+
+# Control parallelism (default: 5)
+jdbc-ingest batch -m config/batch_manifest.yml --max-parallel 10
+
+# Run with debug logging
+jdbc-ingest batch -m config/batch_manifest.yml --log-level DEBUG
 ```
 
 ## Configuration Guide
@@ -288,6 +304,50 @@ Source DB → JDBC Connector → DataFrame → Schema Handler → Delta Table
 
 ## Examples
 
+### Batch Ingestion (Multiple Tables in Parallel)
+
+**Create a manifest file** ([config/batch_manifest.yml](config/examples/batch_manifest.yml)):
+
+```yaml
+# Maximum number of parallel ingestions
+max_parallel: 5
+
+# List of configuration files to process
+ingestion_configs:
+  - config/examples/tables/customers.yml
+  - config/examples/tables/transactions.yml
+  - config/examples/tables/products.yml
+  - config/examples/tables/orders.yml
+```
+
+**Run batch ingestion:**
+
+```bash
+jdbc-ingest batch -m config/batch_manifest.yml --max-parallel 10
+```
+
+**Output:**
+```
+Starting batch ingestion for 4 tables
+Max parallel ingestions: 10
+Starting ingestion: config/examples/tables/customers.yml
+Starting ingestion: config/examples/tables/transactions.yml
+Starting ingestion: config/examples/tables/products.yml
+Starting ingestion: config/examples/tables/orders.yml
+✓ Successfully completed: config/examples/tables/products.yml
+✓ Successfully completed: config/examples/tables/customers.yml
+✓ Successfully completed: config/examples/tables/transactions.yml
+✓ Successfully completed: config/examples/tables/orders.yml
+
+============================================================
+BATCH INGESTION SUMMARY
+============================================================
+Total tables: 4
+Successful: 4
+Failed: 0
+============================================================
+```
+
 ### SQL Server with Databricks Secrets (Recommended for Production)
 
 ```yaml
@@ -474,6 +534,8 @@ databricks secrets list --scope jdbc-credentials
 
 ### As a Notebook
 
+**Single Table Ingestion:**
+
 ```python
 from jdbc_ingestion.config.config_manager import ConfigManager
 from jdbc_ingestion.engine.ingestion_engine import IngestionEngine
@@ -485,6 +547,30 @@ config = ConfigManager("/path/to/config.yml")
 # Run ingestion
 engine = IngestionEngine(config, spark)
 engine.run()
+```
+
+**Batch Ingestion (Multiple Tables in Parallel):**
+
+```python
+from jdbc_ingestion.engine.batch_ingestion import BatchIngestionEngine
+
+# Create batch ingestion engine
+batch_engine = BatchIngestionEngine(spark, max_parallel=10)
+
+# Option 1: Run from manifest file
+results = batch_engine.run_batch_from_manifest("/path/to/batch_manifest.yml")
+
+# Option 2: Run with list of config files
+config_files = [
+    "/path/to/customers.yml",
+    "/path/to/transactions.yml",
+    "/path/to/products.yml"
+]
+results = batch_engine.run_batch(config_files)
+
+# Check results
+print(f"Successful: {len(results['successful'])}")
+print(f"Failed: {len(results['failed'])}")
 ```
 
 **Note:** When using secret scopes in notebooks, the framework automatically detects the Databricks environment and retrieves secrets using `dbutils.secrets.get()`.
@@ -505,6 +591,11 @@ engine.run()
 6. **Monitor Watermarks**: Check `_watermarks` table for tracking incremental progress
 7. **Test Configuration**: Use `validate` command before running ingestion
 8. **Rotate Credentials**: Regularly update secrets in Databricks secret scopes for security
+9. **Batch Ingestion**: Use batch ingestion for multiple tables to improve efficiency
+   - Start with `max_parallel: 5` and adjust based on cluster resources
+   - Group tables by size/complexity in manifest files
+   - Monitor source database load to avoid overwhelming it
+10. **Organize Configurations**: Keep individual table configs in separate files for reusability and maintainability
 
 ## Troubleshooting
 
@@ -519,6 +610,8 @@ engine.run()
 - Increase `num_partitions` for parallel reading
 - Ensure partition column has good cardinality
 - Check partition bounds match data distribution
+- For batch ingestion, adjust `max_parallel` based on cluster resources
+- Monitor source database load when running parallel ingestions
 
 ### Schema Issues
 

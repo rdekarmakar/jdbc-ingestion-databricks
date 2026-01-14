@@ -8,6 +8,7 @@ from pyspark.sql import SparkSession
 
 from .config.config_manager import ConfigManager
 from .engine.ingestion_engine import IngestionEngine
+from .engine.batch_ingestion import BatchIngestionEngine
 from .utils.logger import setup_logging
 
 
@@ -62,6 +63,43 @@ def run_ingestion(config_path: str, log_level: str = "INFO"):
         return 1
 
 
+def run_batch_ingestion(manifest_path: str, log_level: str = "INFO", max_parallel: int = 5):
+    """
+    Run batch ingestion for multiple tables in parallel
+
+    Args:
+        manifest_path: Path to batch manifest file
+        log_level: Logging level
+        max_parallel: Maximum number of parallel ingestions
+    """
+    # Setup logging
+    setup_logging(log_level)
+    logger = logging.getLogger(__name__)
+
+    try:
+        logger.info(f"Starting batch ingestion from manifest: {manifest_path}")
+
+        # Create Spark session
+        logger.info("Initializing Spark session")
+        spark = create_spark_session("JDBC-Batch-Ingestion")
+
+        # Create and run batch ingestion engine
+        batch_engine = BatchIngestionEngine(spark, max_parallel)
+        results = batch_engine.run_batch_from_manifest(manifest_path)
+
+        # Determine exit code based on results
+        if results['failed']:
+            logger.warning(f"Batch ingestion completed with {len(results['failed'])} failures")
+            return 1
+        else:
+            logger.info("Batch ingestion completed successfully")
+            return 0
+
+    except Exception as e:
+        logger.error(f"Batch ingestion failed: {str(e)}", exc_info=True)
+        return 1
+
+
 def validate_config(config_path: str):
     """
     Validate configuration file
@@ -96,8 +134,11 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Run ingestion with a configuration file
+  # Run single table ingestion
   jdbc-ingest run -c config/mysql_ingestion.yml
+
+  # Run batch ingestion for multiple tables in parallel
+  jdbc-ingest batch -m config/batch_manifest.yml --max-parallel 10
 
   # Run with debug logging
   jdbc-ingest run -c config/mysql_ingestion.yml --log-level DEBUG
@@ -109,14 +150,34 @@ Examples:
 
     subparsers = parser.add_subparsers(dest='command', help='Command to execute')
 
-    # Run command
-    run_parser = subparsers.add_parser('run', help='Run ingestion process')
+    # Run command (single table)
+    run_parser = subparsers.add_parser('run', help='Run ingestion for a single table')
     run_parser.add_argument(
         '-c', '--config',
         required=True,
         help='Path to configuration file'
     )
     run_parser.add_argument(
+        '--log-level',
+        default='INFO',
+        choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'],
+        help='Logging level (default: INFO)'
+    )
+
+    # Batch command (multiple tables in parallel)
+    batch_parser = subparsers.add_parser('batch', help='Run batch ingestion for multiple tables in parallel')
+    batch_parser.add_argument(
+        '-m', '--manifest',
+        required=True,
+        help='Path to batch manifest file'
+    )
+    batch_parser.add_argument(
+        '--max-parallel',
+        type=int,
+        default=5,
+        help='Maximum number of parallel ingestions (default: 5)'
+    )
+    batch_parser.add_argument(
         '--log-level',
         default='INFO',
         choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'],
@@ -139,6 +200,8 @@ Examples:
 
     if args.command == 'run':
         return run_ingestion(args.config, args.log_level)
+    elif args.command == 'batch':
+        return run_batch_ingestion(args.manifest, args.log_level, args.max_parallel)
     elif args.command == 'validate':
         return validate_config(args.config)
 

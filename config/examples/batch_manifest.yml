@@ -1,0 +1,33 @@
+# Batch Ingestion Manifest
+# Use this file to run multiple table ingestions in parallel
+
+# Maximum number of parallel ingestions (default: 5)
+# Adjust based on your cluster resources and source database capacity
+max_parallel: 5
+
+# List of configuration files to process
+# All paths should be relative to the project root or absolute paths
+ingestion_configs:
+  # Customer-related tables
+  - config/examples/tables/customers.yml
+  - config/examples/tables/customer_addresses.yml
+  - config/examples/tables/customer_orders.yml
+
+  # Product-related tables
+  - config/examples/tables/products.yml
+  - config/examples/tables/product_categories.yml
+  - config/examples/tables/product_inventory.yml
+
+  # Transaction tables
+  - config/examples/tables/transactions.yml
+  - config/examples/tables/transaction_details.yml
+
+  # Reference data tables
+  - config/examples/tables/regions.yml
+  - config/examples/tables/countries.yml
+
+# Optional: Global settings that apply to all ingestions
+# (These would need to be implemented if needed)
+# global_settings:
+#   optimize_after_load: true
+#   vacuum_hours: 168

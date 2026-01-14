@@ -1,0 +1,37 @@
+# Individual table configuration: customers
+
+source:
+  name: sqlserver_prod
+  type: sqlserver
+  connection:
+    host: ${SQLSERVER_HOST}
+    port: 1433
+    database: ${SQLSERVER_DATABASE}
+    username:
+      secret_scope: jdbc-credentials
+      secret_key: sqlserver-username
+    password:
+      secret_scope: jdbc-credentials
+      secret_key: sqlserver-password
+    properties:
+      encrypt: "true"
+      trustServerCertificate: "false"
+
+target:
+  catalog: main
+  schema: bronze
+  table: customers
+  schema_evolution: merge
+  partition_by:
+    - country
+  optimize: true
+
+ingestion:
+  mode: incremental
+  source_table: customers
+  watermark_column: updated_at
+  partitioning:
+    column: customer_id
+    num_partitions: 10
+    lower_bound: 1
+    upper_bound: 1000000

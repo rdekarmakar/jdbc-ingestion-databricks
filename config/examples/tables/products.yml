@@ -1,0 +1,31 @@
+# Individual table configuration: products
+
+source:
+  name: sqlserver_prod
+  type: sqlserver
+  connection:
+    host: ${SQLSERVER_HOST}
+    port: 1433
+    database: ${SQLSERVER_DATABASE}
+    username:
+      secret_scope: jdbc-credentials
+      secret_key: sqlserver-username
+    password:
+      secret_scope: jdbc-credentials
+      secret_key: sqlserver-password
+
+target:
+  catalog: main
+  schema: bronze
+  table: products
+  schema_evolution: merge
+  optimize: true
+
+ingestion:
+  mode: full
+  source_table: products
+  partitioning:
+    column: product_id
+    num_partitions: 5
+    lower_bound: 1
+    upper_bound: 100000

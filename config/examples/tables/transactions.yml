@@ -1,0 +1,38 @@
+# Individual table configuration: transactions
+
+source:
+  name: sqlserver_prod
+  type: sqlserver
+  connection:
+    host: ${SQLSERVER_HOST}
+    port: 1433
+    database: ${SQLSERVER_DATABASE}
+    username:
+      secret_scope: jdbc-credentials
+      secret_key: sqlserver-username
+    password:
+      secret_scope: jdbc-credentials
+      secret_key: sqlserver-password
+    properties:
+      encrypt: "true"
+      trustServerCertificate: "false"
+
+target:
+  catalog: main
+  schema: bronze
+  table: transactions
+  schema_evolution: merge
+  partition_by:
+    - transaction_date
+  optimize: true
+  vacuum_hours: 168
+
+ingestion:
+  mode: incremental
+  source_table: transactions
+  watermark_column: transaction_timestamp
+  partitioning:
+    column: transaction_id
+    num_partitions: 20
+    lower_bound: 1
+    upper_bound: 10000000
